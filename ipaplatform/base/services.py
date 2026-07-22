@@ -54,6 +54,7 @@ wellknownservices = [
     'nfs-utils', 'sssd', 'NetworkManager', 'ipa-custodia',
     'ipa-dnskeysyncd', 'ipa-otpd', 'ipa-ods-exporter',
     'systemd-resolved', 'unbound', 'dnsconfd', 'ipacta',
+    'globalcatalog', 'ipa-gcsyncd',
 ]
 
 # The common ports for these services. This is used to wait for the
@@ -64,6 +65,7 @@ wellknownports = {
     'pki-tomcat': [8080, 8443],
     'pki-tomcatd': [8080, 8443],  # used if the incoming instance name is blank
     'ipacta': [8443],  # ipacta Python CA REST API (HTTPS only)
+    'dirsrv@GLOBAL-CATALOG.service': [3268],
 }
 
 SERVICE_POLL_INTERVAL = 0.1 # seconds

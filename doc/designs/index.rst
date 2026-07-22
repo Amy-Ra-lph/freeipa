@@ -11,6 +11,8 @@ FreeIPA design documentation
    adtrust/sudorules-with-ad-objects.md
    adtrust/auto-private-groups.md
    adtrust/sidconfig.md
+   adtrust/gc-design.md
+   adtrust/ipa-gcsyncd-design.md
    edns.md
    hsm.md
    krb-ticket-policy.md
@@ -37,3 +39,5 @@ FreeIPA design documentation
    audit-ipa-api.md
    sysaccounts.md
    namespace.md
+   ipa_to_ipa_trust.md
+
