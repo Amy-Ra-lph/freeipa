@@ -178,3 +178,60 @@ class TestIPADomainDetection:
             td.retrieve_anonymously('server.example.com')
         assert td.info['is_ipa'] is True
         assert td.info['sid'] == 'S-1-5-21-111-222-333'
+
+
+class TestIPATrustDiscovery:
+    """Tests for IPATrustDiscovery LDAP-based partner detection."""
+
+    def _make_discovery(self, realm='IPA2.EXAMPLE', server=None):
+        from ipaserver.plugins.ipa_trust_native import IPATrustDiscovery
+        return IPATrustDiscovery(realm=realm, server=server)
+
+    def test_discover_returns_domain_info_for_ipa_partner(self):
+        """discover() returns dict with realm, domain, hostname, sid for IPA partner."""
+        from ipaserver.plugins.ipa_trust_native import IPATrustDiscovery
+
+        mock_td = mock.MagicMock()
+        mock_td.info = {
+            'is_ipa': True,
+            'dns_domain': 'ipa2.example',
+            'dns_hostname': 'server.ipa2.example',
+            'sid': 'S-1-5-21-111-222-333',
+            'name': 'IPA2EXAMPLE',
+        }
+
+        with mock.patch(
+            'ipaserver.plugins.ipa_trust_native.TrustDomainInstance'
+        ) as MockTD:
+            MockTD.return_value = mock_td
+            disc = self._make_discovery(server='server.ipa2.example')
+            result = disc.discover()
+
+        assert result['realm'] == 'IPA2.EXAMPLE'
+        assert result['domain'] == 'ipa2.example'
+        assert result['hostname'] == 'server.ipa2.example'
+        assert result['sid'] == 'S-1-5-21-111-222-333'
+        assert result['is_ipa'] is True
+
+    def test_discover_raises_for_non_ipa_partner(self):
+        """discover() raises ValidationError when partner is not IPA."""
+        from ipaserver.plugins.ipa_trust_native import IPATrustDiscovery
+        from ipalib import errors
+
+        mock_td = mock.MagicMock()
+        mock_td.info = {
+            'is_ipa': False,
+            'dns_domain': 'ad.example',
+            'dns_hostname': 'dc.ad.example',
+            'sid': 'S-1-5-21-999-888-777',
+        }
+
+        with mock.patch(
+            'ipaserver.plugins.ipa_trust_native.TrustDomainInstance'
+        ) as MockTD:
+            MockTD.return_value = mock_td
+            disc = self._make_discovery(server='dc.ad.example')
+            with pytest.raises(errors.ValidationError) as exc_info:
+                disc.discover()
+
+        assert 'not an IPA domain' in str(exc_info.value)
