@@ -443,6 +443,48 @@ def create_keytab(path, principal):
 
     return kadmin("ktadd -k " + path + " " + principal)
 
+
+def kadmin_ktadd_export(principal, keytab_path, etype="aes256-cts-hmac-sha1-96"):
+    """Export a KDB principal's raw key to a keytab file.
+
+    Uses 'ktadd -k <path> -e <etype>:normal <principal>'.
+    The ':normal' salt suffix prevents kadmin from randomising the key —
+    the key already in the KDB is extracted verbatim.
+
+    Args:
+        principal: Kerberos principal name, e.g. 'krbtgt/IPA2@IPA1'
+        keytab_path: Absolute path for the output keytab file
+        etype: Encryption type string (default aes256-cts-hmac-sha1-96)
+
+    Returns:
+        Result of ipautil.run (CheckedIPAddress)
+    """
+    return kadmin(
+        "ktadd -k {path} -e {etype}:normal {principal}".format(
+            path=keytab_path, etype=etype, principal=principal
+        )
+    )
+
+
+def kadmin_modprinc_loadkeys(principal, keytab_path):
+    """Import a raw Kerberos key from a keytab into the local KDB.
+
+    Uses MIT Kerberos 1.20+ 'modprinc -loadkeys' to import without
+    re-deriving via string-to-key. Requires krb5 >= 1.20 (RHEL 10: 1.21.3).
+
+    Args:
+        principal: Kerberos principal name, e.g. 'krbtgt/IPA2@IPA1'
+        keytab_path: Path to keytab file containing the key to import
+
+    Returns:
+        Result of ipautil.run
+    """
+    return kadmin(
+        "modprinc -loadkeys {path} {principal}".format(
+            path=keytab_path, principal=principal
+        )
+    )
+
 def resolve_ip_addresses_nss(fqdn):
     """Get list of IP addresses for given host (using NSS/getaddrinfo).
     :returns:
