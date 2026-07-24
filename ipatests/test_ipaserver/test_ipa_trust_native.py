@@ -48,3 +48,85 @@ class TestKadminTrustHelpers:
         mock_kadmin.assert_called_once_with(
             f'modprinc -loadkeys {keytab} krbtgt/IPA2@IPA1'
         )
+
+
+class TestIPADomainDetection:
+    """Tests for IPA vs AD domain detection in TrustDomainInstance.retrieve_anonymously.
+
+    Mocking strategy: patch ``ipaserver.dcerpc.net`` (the samba.net module
+    object) so that ``net.Net().finddc()`` returns a synthetic netlogon result,
+    and patch ``ipaserver.dcerpc.ldap_initialize`` so that the LDAP rootDSE
+    search returns a controlled dict.  No real Samba or python-ldap bindings
+    are required.
+    """
+
+    def _make_netlogon_result(self):
+        """Return a minimal MagicMock that satisfies retrieve_anonymously."""
+        r = mock.MagicMock()
+        r.domain_name = 'EXAMPLE'
+        r.dns_domain = 'example.com'
+        r.forest = 'example.com'
+        r.domain_uuid = 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+        r.pdc_dns_name = 'server.example.com'
+        r.pdc_name = 'SERVER'
+        r.server_type = 0
+        return r
+
+    def test_ipa_domain_sets_is_ipa_true(self):
+        """retrieve_anonymously sets info['is_ipa']=True when ipaDomainLevel is present."""
+        from ipaserver import dcerpc
+        td = dcerpc.TrustDomainInstance('LOCAL')
+        nl_result = self._make_netlogon_result()
+        # rootDSE without defaultnamingcontext so SID lookup is skipped;
+        # ipaDomainLevel present → IPA partner.
+        rootdse = {'ipaDomainLevel': ['1']}
+        mock_conn = mock.MagicMock()
+        mock_conn.search_s.return_value = [('', rootdse)]
+        with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
+             mock.patch.object(dcerpc, 'ldap_initialize',
+                               return_value=mock_conn):
+            mock_net_mod.Net.return_value.finddc.return_value = nl_result
+            td.retrieve_anonymously('server.example.com')
+        assert td.info.get('is_ipa') is True
+
+    def test_ad_domain_sets_is_ipa_false(self):
+        """retrieve_anonymously sets info['is_ipa']=False when ipaDomainLevel is absent."""
+        from ipaserver import dcerpc
+        td = dcerpc.TrustDomainInstance('LOCAL')
+        nl_result = self._make_netlogon_result()
+        # rootDSE without ipaDomainLevel → AD partner.
+        rootdse = {'dnsHostName': ['addc.example.com']}
+        mock_conn = mock.MagicMock()
+        mock_conn.search_s.return_value = [('', rootdse)]
+        with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
+             mock.patch.object(dcerpc, 'ldap_initialize',
+                               return_value=mock_conn):
+            mock_net_mod.Net.return_value.finddc.return_value = nl_result
+            td.retrieve_anonymously('addc.example.com')
+        assert td.info.get('is_ipa') is False
+
+    def test_ipa_domain_sid_derived_from_admin_nt_sid(self):
+        """For IPA partners, domain SID is admin ipaNTSecurityIdentifier minus the RID."""
+        from ipaserver import dcerpc
+        td = dcerpc.TrustDomainInstance('LOCAL')
+        nl_result = self._make_netlogon_result()
+        rootdse = {
+            'defaultnamingcontext': ['DC=example,DC=com'],
+            'ipaDomainLevel': ['1'],
+            'dnsHostName': ['server.example.com'],
+        }
+        admin_entry = {
+            'ipaNTSecurityIdentifier': ['S-1-5-21-111-222-333-500'],
+        }
+        mock_conn = mock.MagicMock()
+        mock_conn.search_s.side_effect = [
+            [('', rootdse)],                                   # rootDSE
+            [('cn=admin,dc=example,dc=com', admin_entry)],     # admin SID lookup
+        ]
+        with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
+             mock.patch.object(dcerpc, 'ldap_initialize',
+                               return_value=mock_conn):
+            mock_net_mod.Net.return_value.finddc.return_value = nl_result
+            td.retrieve_anonymously('server.example.com')
+        assert td.info['is_ipa'] is True
+        assert td.info['sid'] == 'S-1-5-21-111-222-333'

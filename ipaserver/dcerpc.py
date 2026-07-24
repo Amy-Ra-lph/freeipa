@@ -993,36 +993,43 @@ class TrustDomainInstance:
                          unicode(e),
                          unicode(result.pdc_name))
 
+        self.info['is_ipa'] = is_ipa
+
         if search_result:
             if is_ipa:
+                # IPA partner: derive the domain SID from the admin user's
+                # ipaNTSecurityIdentifier attribute.  Strip the last RID
+                # component (rsplit on '-') to obtain the domain SID.
+                # Fall back to parse_naming_context if the lookup fails.
+                ldap_filter = (
+                    '(&(objectclass=posixaccount)'
+                    '(objectclass=ipaNTUserAttrs)(uid=admin))'
+                )
                 try:
-                    _objtype, res = conn.search_s(
-                        search_result,
-                        _ldap.SCOPE_SUBTREE,
-                        '(&(objectclass=posixaccount)'
-                        '(objectclass=ipaNTUserAttrs)(uid=admin))',
-                        ['ipaNTSecurityIdentifier'])[0]
-                    for o in res.keys():
-                        if isinstance(res[o], list):
-                            t = res[o]
-                            for z, v in enumerate(t):
-                                if isinstance(v, bytes):
-                                    t[z] = v.decode('utf-8')
-                        elif isinstance(res[o], bytes):
-                            res[o] = res[o].decode('utf-8')
-                    if 'ipaNTSecurityIdentifier' in res:
-                        # Parse SID to see if it is really in a SID format
-                        try:
-                            test_sid = security.dom_sid(
-                                res['ipaNTSecurityIdentifier'][0])
-                        except TypeError:
-                            raise errors.ValidationError(
-                                name='sid', error=_('SID is not valid'))
-                        self.info['sid'] = unicode(test_sid.split()[0])
-                except _ldap.LDAPError as e:
+                    _obj2, r2 = conn.search_s(
+                        search_result, _ldap.SCOPE_SUBTREE,
+                        ldap_filter, ['ipaNTSecurityIdentifier']
+                    )[0]
+                    for o in list(r2.keys()):
+                        if isinstance(r2[o], list):
+                            r2[o] = [
+                                v.decode('utf-8') if isinstance(v, bytes) else v
+                                for v in r2[o]
+                            ]
+                        elif isinstance(r2[o], bytes):
+                            r2[o] = r2[o].decode('utf-8')
+                    sid_str = r2.get('ipaNTSecurityIdentifier', [''])[0]
+                    # Strip the RID (last -N component) to get the domain SID.
+                    self.info['sid'] = (
+                        sid_str.rsplit('-', 1)[0] if sid_str else
+                        self.parse_naming_context(search_result)
+                    )
+                except (_ldap.LDAPError, IndexError):
                     logger.error(
-                        "LDAP error when connecting to %s: %s",
-                        unicode(result.pdc_name), str(e))
+                        "LDAP error fetching IPA admin SID from %s; "
+                        "falling back to naming context",
+                        unicode(result.pdc_name))
+                    self.info['sid'] = self.parse_naming_context(search_result)
             else:
                 self.info['sid'] = self.parse_naming_context(search_result)
         return True
