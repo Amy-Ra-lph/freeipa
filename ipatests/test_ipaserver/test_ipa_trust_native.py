@@ -130,3 +130,51 @@ class TestIPADomainDetection:
             td.retrieve_anonymously('server.example.com')
         assert td.info['is_ipa'] is True
         assert td.info['sid'] == 'S-1-5-21-111-222-333'
+
+    def test_ipa_domain_sid_fallback_on_ldap_error(self):
+        """For IPA partners, if admin SID lookup raises LDAPError, fall back to parse_naming_context."""
+        from ipaserver import dcerpc
+        import ldap as _ldap
+        td = dcerpc.TrustDomainInstance('LOCAL')
+        nl_result = self._make_netlogon_result()
+        rootdse = {
+            'defaultnamingcontext': ['<SID=S-1-5-21-111-222-333>DC=example,DC=com'],
+            'ipaDomainLevel': ['1'],
+            'dnsHostName': ['server.example.com'],
+        }
+        mock_conn = mock.MagicMock()
+        mock_conn.search_s.side_effect = [
+            [('', rootdse)],                               # rootDSE
+            _ldap.LDAPError("Connection failed"),          # admin SID lookup raises error
+        ]
+        with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
+             mock.patch.object(dcerpc, 'ldap_initialize',
+                               return_value=mock_conn):
+            mock_net_mod.Net.return_value.finddc.return_value = nl_result
+            td.retrieve_anonymously('server.example.com')
+        assert td.info['is_ipa'] is True
+        assert td.info['sid'] == 'S-1-5-21-111-222-333'
+
+    def test_ipa_domain_sid_fallback_on_empty_ipa_nt_sid(self):
+        """For IPA partners, if ipaNTSecurityIdentifier is empty, fall back to parse_naming_context."""
+        from ipaserver import dcerpc
+        td = dcerpc.TrustDomainInstance('LOCAL')
+        nl_result = self._make_netlogon_result()
+        rootdse = {
+            'defaultnamingcontext': ['<SID=S-1-5-21-111-222-333>DC=example,DC=com'],
+            'ipaDomainLevel': ['1'],
+            'dnsHostName': ['server.example.com'],
+        }
+        admin_entry = {}  # No ipaNTSecurityIdentifier key
+        mock_conn = mock.MagicMock()
+        mock_conn.search_s.side_effect = [
+            [('', rootdse)],                                   # rootDSE
+            [('cn=admin,dc=example,dc=com', admin_entry)],     # admin lookup returns empty dict
+        ]
+        with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
+             mock.patch.object(dcerpc, 'ldap_initialize',
+                               return_value=mock_conn):
+            mock_net_mod.Net.return_value.finddc.return_value = nl_result
+            td.retrieve_anonymously('server.example.com')
+        assert td.info['is_ipa'] is True
+        assert td.info['sid'] == 'S-1-5-21-111-222-333'

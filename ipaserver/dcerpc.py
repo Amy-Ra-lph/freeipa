@@ -929,6 +929,7 @@ class TrustDomainInstance:
         """
         When retrieving DC information anonymously, we can't get SID of the domain
         """
+        self.info['is_ipa'] = False
         netrc = net.Net(creds=self.creds, lp=self.parm)
         flags = nbt.NBT_SERVER_LDAP | nbt.NBT_SERVER_DS | nbt.NBT_SERVER_WRITABLE
         if search_pdc:
