@@ -25,6 +25,7 @@ Requires MIT Kerberos >= 1.20 for kadmin modprinc -loadkeys.
 """
 
 import logging
+# os, subprocess, tempfile used by IPATrustKexchange (Task 4)
 import os
 import subprocess
 import tempfile
@@ -44,6 +45,11 @@ class IPATrustDiscovery:
     """
 
     def __init__(self, realm, server=None):
+        """
+        Args:
+            realm: Partner Kerberos realm (e.g. 'IPA2.EXAMPLE')
+            server: Optional explicit partner hostname. If None, realm lowercased is used.
+        """
         self.realm = realm.upper()
         self.server = server
 
@@ -61,7 +67,7 @@ class IPATrustDiscovery:
         # Use TrustDomainInstance.retrieve_anonymously to get domain info
         # from rootDSE LDAP query (including is_ipa detection)
         td = TrustDomainInstance('')
-        hostname = self.server
+        hostname = self.server or self.realm.lower()
 
         try:
             td.retrieve_anonymously(hostname)
