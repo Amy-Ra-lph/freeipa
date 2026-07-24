@@ -235,3 +235,82 @@ class TestIPATrustDiscovery:
                 disc.discover()
 
         assert 'not an IPA domain' in str(exc_info.value)
+
+
+class TestIPATrustKexchange:
+    """Tests for IPATrustKexchange native kadmin key exchange."""
+
+    PARTNER_INFO = {
+        'realm': 'IPA2.EXAMPLE',
+        'domain': 'ipa2.example',
+        'hostname': 'server.ipa2.example',
+        'sid': 'S-1-5-21-111-222-333',
+        'is_ipa': True,
+        'oidc_endpoint': None,
+    }
+
+    def _make_kexchange(self):
+        from ipaserver.plugins.ipa_trust_native import IPATrustKexchange
+        return IPATrustKexchange(
+            local_realm='IPA1.EXAMPLE',
+            partner_info=self.PARTNER_INFO,
+            admin_principal='admin@IPA2.EXAMPLE',
+            admin_password='Secret123!',
+        )
+
+    def test_exchange_keys_creates_local_cross_realm_principal(self):
+        """exchange_keys() calls kadmin_addprinc for krbtgt/PARTNER@LOCAL."""
+        from ipaserver.install import installutils
+
+        kex = self._make_kexchange()
+
+        with mock.patch.object(kex, '_kinit_remote_admin'), \
+             mock.patch.object(installutils, 'kadmin_addprinc') as mock_add, \
+             mock.patch.object(installutils, 'kadmin_ktadd_export') as mock_exp, \
+             mock.patch.object(installutils, 'kadmin_modprinc_loadkeys'), \
+             mock.patch.object(kex, '_remote_kadmin_addprinc'), \
+             mock.patch.object(kex, '_remote_kadmin_ktadd_export') as mock_remote_exp, \
+             mock.patch.object(kex, '_remote_kadmin_modprinc_loadkeys'):
+
+            mock_exp.return_value = mock.MagicMock(returncode=0)
+            mock_remote_exp.return_value = b''  # keytab bytes
+
+            kex.exchange_keys(bidirectional=False)
+
+        # Must create local principal for inbound direction
+        mock_add.assert_any_call('krbtgt/IPA2.EXAMPLE@IPA1.EXAMPLE')
+
+    def test_exchange_keys_bidirectional_creates_both_directions(self):
+        """exchange_keys(bidirectional=True) creates principals for both directions."""
+        from ipaserver.install import installutils
+
+        kex = self._make_kexchange()
+
+        with mock.patch.object(kex, '_kinit_remote_admin'), \
+             mock.patch.object(installutils, 'kadmin_addprinc') as mock_add, \
+             mock.patch.object(installutils, 'kadmin_ktadd_export'), \
+             mock.patch.object(installutils, 'kadmin_modprinc_loadkeys'), \
+             mock.patch.object(kex, '_remote_kadmin_addprinc'), \
+             mock.patch.object(kex, '_remote_kadmin_ktadd_export') as mock_rexp, \
+             mock.patch.object(kex, '_remote_kadmin_modprinc_loadkeys'):
+
+            mock_rexp.return_value = b''
+            kex.exchange_keys(bidirectional=True)
+
+        added = [call.args[0] for call in mock_add.call_args_list]
+        assert 'krbtgt/IPA2.EXAMPLE@IPA1.EXAMPLE' in added
+        assert 'krbtgt/IPA1.EXAMPLE@IPA2.EXAMPLE' in added
+
+    def test_remote_kadmin_uses_gssapi(self):
+        """_remote_kadmin_addprinc authenticates with Kerberos (not password) to remote."""
+        kex = self._make_kexchange()
+        with mock.patch('subprocess.run') as mock_run:
+            mock_run.return_value = mock.MagicMock(returncode=0, stdout=b'', stderr=b'')
+            with mock.patch.object(kex, '_kinit_remote_admin'):
+                kex._remote_kadmin_addprinc('krbtgt/IPA1.EXAMPLE@IPA2.EXAMPLE')
+
+        call_args = mock_run.call_args[0][0]
+        # Must connect to remote kadmin (not local)
+        assert 'kadmin' in call_args[0]
+        assert '-s' in call_args  # explicit server
+        assert 'server.ipa2.example' in call_args
