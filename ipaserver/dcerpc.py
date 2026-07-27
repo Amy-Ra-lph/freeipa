@@ -1021,16 +1021,16 @@ class TrustDomainInstance:
                             r2[o] = r2[o].decode('utf-8')
                     sid_str = r2.get('ipaNTSecurityIdentifier', [''])[0]
                     # Strip the RID (last -N component) to get the domain SID.
-                    self.info['sid'] = (
-                        sid_str.rsplit('-', 1)[0] if sid_str else
-                        self.parse_naming_context(search_result)
-                    )
+                    self.info['sid'] = sid_str.rsplit('-', 1)[0] if sid_str else ''
+                    if not self.info['sid']:
+                        logger.warning(
+                            "Could not determine domain SID for IPA partner at %s",
+                            unicode(result.pdc_dns_name) if result else 'unknown')
                 except (_ldap.LDAPError, IndexError):
-                    logger.error(
-                        "LDAP error fetching IPA admin SID from %s; "
-                        "falling back to naming context",
-                        unicode(result.pdc_name))
-                    self.info['sid'] = self.parse_naming_context(search_result)
+                    logger.warning(
+                        "Failed to look up admin SID for IPA partner at %s",
+                        unicode(result.pdc_dns_name) if result else 'unknown')
+                    self.info['sid'] = ''
             else:
                 self.info['sid'] = self.parse_naming_context(search_result)
         return True

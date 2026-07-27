@@ -132,15 +132,16 @@ class TestIPADomainDetection:
         assert td.info['sid'] == 'S-1-5-21-111-222-333'
 
     def test_ipa_domain_sid_fallback_on_ldap_error(self):
-        """For IPA partners, if admin SID lookup raises LDAPError, fall back to parse_naming_context."""
+        """For IPA partners, if admin SID lookup raises LDAPError, sid falls back to empty string."""
         from ipaserver import dcerpc
         import ldap as _ldap
         td = dcerpc.TrustDomainInstance('LOCAL')
         nl_result = self._make_netlogon_result()
+        # IPA naming context: plain DC= DN without <SID=...> prefix
         rootdse = {
-            'defaultnamingcontext': ['<SID=S-1-5-21-111-222-333>DC=example,DC=com'],
+            'defaultnamingcontext': ['DC=ipa2,DC=example'],
             'ipaDomainLevel': ['1'],
-            'dnsHostName': ['server.example.com'],
+            'dnsHostName': ['server.ipa2.example'],
         }
         mock_conn = mock.MagicMock()
         mock_conn.search_s.side_effect = [
@@ -151,33 +152,34 @@ class TestIPADomainDetection:
              mock.patch.object(dcerpc, 'ldap_initialize',
                                return_value=mock_conn):
             mock_net_mod.Net.return_value.finddc.return_value = nl_result
-            td.retrieve_anonymously('server.example.com')
+            td.retrieve_anonymously('server.ipa2.example')
         assert td.info['is_ipa'] is True
-        assert td.info['sid'] == 'S-1-5-21-111-222-333'
+        assert td.info['sid'] == ''
 
     def test_ipa_domain_sid_fallback_on_empty_ipa_nt_sid(self):
-        """For IPA partners, if ipaNTSecurityIdentifier is empty, fall back to parse_naming_context."""
+        """For IPA partners, if ipaNTSecurityIdentifier is empty, sid falls back to empty string."""
         from ipaserver import dcerpc
         td = dcerpc.TrustDomainInstance('LOCAL')
         nl_result = self._make_netlogon_result()
+        # IPA naming context: plain DC= DN without <SID=...> prefix
         rootdse = {
-            'defaultnamingcontext': ['<SID=S-1-5-21-111-222-333>DC=example,DC=com'],
+            'defaultnamingcontext': ['DC=ipa2,DC=example'],
             'ipaDomainLevel': ['1'],
-            'dnsHostName': ['server.example.com'],
+            'dnsHostName': ['server.ipa2.example'],
         }
         admin_entry = {}  # No ipaNTSecurityIdentifier key
         mock_conn = mock.MagicMock()
         mock_conn.search_s.side_effect = [
             [('', rootdse)],                                   # rootDSE
-            [('cn=admin,dc=example,dc=com', admin_entry)],     # admin lookup returns empty dict
+            [('cn=admin,dc=ipa2,dc=example', admin_entry)],    # admin lookup returns empty dict
         ]
         with mock.patch.object(dcerpc, 'net') as mock_net_mod, \
              mock.patch.object(dcerpc, 'ldap_initialize',
                                return_value=mock_conn):
             mock_net_mod.Net.return_value.finddc.return_value = nl_result
-            td.retrieve_anonymously('server.example.com')
+            td.retrieve_anonymously('server.ipa2.example')
         assert td.info['is_ipa'] is True
-        assert td.info['sid'] == 'S-1-5-21-111-222-333'
+        assert td.info['sid'] == ''
 
 
 class TestIPATrustDiscovery:
@@ -395,8 +397,8 @@ class TestIPATrustLDAPWriter:
         )
 
         call_entry = mock_ldap.add_entry.call_args[0][0]
-        # IPA2.EXAMPLE -> IPA2EXAMPLE
-        assert call_entry['ipantflatname'] == ['IPA2EXAMPLE']
+        # IPA2.EXAMPLE -> first label 'IPA2', truncated to 15 chars
+        assert call_entry['ipantflatname'] == ['IPA2']
 
     def test_write_trust_entry_includes_oidc_endpoint_when_present(self):
         """OIDC endpoint is added to entry if present in partner_info."""

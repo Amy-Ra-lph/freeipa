@@ -25,7 +25,6 @@ Requires MIT Kerberos >= 1.20 for kadmin modprinc -loadkeys.
 """
 
 import logging
-# os, subprocess, tempfile used by IPATrustKexchange (Task 4)
 import os
 import subprocess
 import tempfile
@@ -257,6 +256,7 @@ class IPATrustKexchange:
             return
         ccache_path = self._ccache_file.name
         try:
+            self._ccache_file.close()
             if os.path.exists(ccache_path):
                 os.unlink(ccache_path)
         except OSError:
@@ -387,8 +387,8 @@ class IPATrustLDAPWriter:
         realm = self.partner_info['realm']
         sid = self.partner_info['sid']
 
-        # NetBIOS name: realm without dots, truncated to 15 chars
-        flatname = realm.replace('.', '')[:15]
+        # NetBIOS name: first label of the realm, truncated to 15 chars
+        flatname = realm.split('.')[0][:15]
 
         dn = ldap.make_dn(
             'cn={domain},cn=ad,{container},{base}'.format(

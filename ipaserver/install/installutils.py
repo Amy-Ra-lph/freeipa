@@ -457,7 +457,7 @@ def kadmin_ktadd_export(principal, keytab_path, etype="aes256-cts-hmac-sha1-96")
         etype: Encryption type string (default aes256-cts-hmac-sha1-96)
 
     Returns:
-        Result of ipautil.run (CheckedIPAddress)
+        Result of ipautil.run
     """
     return kadmin(
         "ktadd -k {path} -e {etype}:normal {principal}".format(
@@ -484,6 +484,7 @@ def kadmin_modprinc_loadkeys(principal, keytab_path):
             path=keytab_path, principal=principal
         )
     )
+
 
 def resolve_ip_addresses_nss(fqdn):
     """Get list of IP addresses for given host (using NSS/getaddrinfo).

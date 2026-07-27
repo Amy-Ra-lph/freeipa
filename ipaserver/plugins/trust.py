@@ -784,16 +784,14 @@ ipa idrange-del before retrying the command with the desired range type.
                 error=_("only 'ad' and 'ipa' types are supported")
             )
 
-        if not old_range:
+        if not old_range and options.get('trust_type') != 'ipa':
             # Store the created range type, since for POSIX trusts no
             # ranges for the subdomains should be added, POSIX attributes
-            # provide a global mapping across all subdomains
-            trust_instance_for_range = (
-                None if options.get('trust_type') == 'ipa'
-                else self.trustinstance
-            )
+            # provide a global mapping across all subdomains.
+            # Skipped for IPA trust type: DomainValidator.is_configured()
+            # requires ipa-adtrust-install which is not needed for IPA trusts.
             add_range(
-                self.api, trust_instance_for_range, range_name, dom_sid,
+                self.api, self.trustinstance, range_name, dom_sid,
                 *keys, **options
             )
 
@@ -901,16 +899,19 @@ ipa idrange-del before retrying the command with the desired range type.
                         'must match')
                 )
 
-        self.trustinstance = ipaserver.dcerpc.TrustDomainJoins(self.api)
-        if not self.trustinstance.configured:
-            raise errors.NotFound(
-                name=_('AD Trust setup'),
-                reason=_(
-                    'Cannot perform join operation without own domain '
-                    'configured. Make sure you have run ipa-adtrust-install '
-                    'on the IPA server first'
+        if options.get('trust_type') != 'ipa':
+            self.trustinstance = ipaserver.dcerpc.TrustDomainJoins(self.api)
+            if not self.trustinstance.configured:
+                raise errors.NotFound(
+                    name=_('AD Trust setup'),
+                    reason=_(
+                        'Cannot perform join operation without own domain '
+                        'configured. Make sure you have run ipa-adtrust-install '
+                        'on the IPA server first'
+                    )
                 )
-            )
+        else:
+            self.trustinstance = None
 
         # Obtain a list of IPA realm domains
         result = self.api.Command.realmdomains_show()['result']
@@ -1211,7 +1212,8 @@ ipa idrange-del before retrying the command with the desired range type.
         writer.write_trust_entry(
             ldap=ldap,
             direction=direction,
-            trust_secret_blob=b'',  # auth blob populated by kex in full impl
+            trust_secret_blob=b'',  # IPA-to-IPA: KDB uses synced krbtgt key directly;
+                                    # ipaNTTrustAuth* blobs not consulted for native IPA cross-realm
         )
 
         return dict(
