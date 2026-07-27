@@ -30,6 +30,7 @@ import subprocess
 import tempfile
 
 from ipalib import _, errors
+from ipapython.dn import DN
 from ipaserver.dcerpc import TrustDomainInstance
 
 logger = logging.getLogger(__name__)
@@ -390,16 +391,15 @@ class IPATrustLDAPWriter:
         # NetBIOS name: first label of the realm, truncated to 15 chars
         flatname = realm.split('.')[0][:15]
 
-        dn = ldap.make_dn(
-            'cn={domain},cn=ad,{container},{base}'.format(
-                domain=domain,
-                container=self.api.env.container_trusts,
-                base=self.api.env.basedn,
-            )
+        dn = DN(
+            ('cn', domain),
+            ('cn', 'ad'),
+            DN(self.api.env.container_trusts),
+            DN(self.api.env.basedn),
         )
 
         entry_attrs = ldap.make_entry(dn, {
-            'objectclass': [b'ipaNTTrustedDomain', b'ipaIDObject', b'top'],
+            'objectclass': ['ipaNTTrustedDomain', 'ipaIDObject', 'top'],
             'cn': [domain],
             'ipantflatname': [flatname],
             'ipanttrusteddomainsid': [sid],

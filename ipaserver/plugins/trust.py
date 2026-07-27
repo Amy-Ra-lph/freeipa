@@ -1004,6 +1004,10 @@ ipa idrange-del before retrying the command with the desired range type.
                 )
             )
 
+        # Early return for IPA type: dom_sid comes from discovery, not Samba
+        if options.get('trust_type') == 'ipa':
+            return old_range, range_name, None
+
         # If a range for this trusted domain already exists,
         # domain SID must also match
         self.trustinstance.populate_remote_domain(

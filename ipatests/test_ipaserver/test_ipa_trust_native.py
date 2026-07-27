@@ -375,7 +375,7 @@ class TestIPATrustLDAPWriter:
 
         # The entry passed to add_entry is what was returned by make_entry
         call_entry = mock_ldap.add_entry.call_args[0][0]
-        assert b'ipaNTTrustedDomain' in call_entry['objectclass']
+        assert 'ipaNTTrustedDomain' in call_entry['objectclass']
         assert call_entry['ipanttrusttype'] == ['2']
         assert call_entry['ipanttrustdirection'] == ['3']
         assert call_entry['ipanttrusteddomainsid'] == ['S-1-5-21-111-222-333']
