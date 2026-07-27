@@ -788,8 +788,12 @@ ipa idrange-del before retrying the command with the desired range type.
             # Store the created range type, since for POSIX trusts no
             # ranges for the subdomains should be added, POSIX attributes
             # provide a global mapping across all subdomains
+            trust_instance_for_range = (
+                None if options.get('trust_type') == 'ipa'
+                else self.trustinstance
+            )
             add_range(
-                self.api, self.trustinstance, range_name, dom_sid,
+                self.api, trust_instance_for_range, range_name, dom_sid,
                 *keys, **options
             )
 
@@ -1200,7 +1204,7 @@ ipa idrange-del before retrying the command with the desired range type.
 
         # Phase 3: Create LDAP trust entry (local side only).
         # Partner admin must run equivalent command on their side.
-        direction = 3 if bidirectional else 1  # 1=inbound, 3=bidirectional
+        direction = 3 if bidirectional else 1  # TRUST_ONEWAY=1, TRUST_BIDIRECTIONAL=3
         ldap = self.obj.backend
 
         writer = IPATrustLDAPWriter(api=self.api, partner_info=partner_info)

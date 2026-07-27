@@ -101,7 +101,6 @@ try:
         'container_hostgroup': _DN('cn=hostgroups,cn=accounts'),
         'container_ranges': _DN('cn=ranges,cn=etc'),
         'container_realm_domains': _DN('cn=Realm Domains,cn=ipa,cn=etc'),
-        'container_s': _DN('cn=s,cn=accounts'),
         'container_selinux': _DN('cn=usermap,cn=selinux'),
         'container_hbac': _DN('cn=hbac'),
         'container_hbacservice': _DN('cn=hbacservices,cn=hbac'),
