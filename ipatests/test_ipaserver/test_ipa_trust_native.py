@@ -458,3 +458,48 @@ class TestIPATrustLDAPWriter:
         call_entry = mock_ldap.add_entry.call_args[0][0]
         assert call_entry['ipanttrustauthincoming'] == [secret]
         assert call_entry['ipanttrustauthoutgoing'] == [secret]
+
+
+class TestExecuteIPA:
+    """Integration test for trust_add.execute_ipa() dispatch."""
+
+    def test_execute_ipa_bypasses_samba_check(self):
+        """trust_add.execute() with --type=ipa skips verify_samba_component_presence."""
+        from ipaserver.plugins import trust as trust_plugin
+
+        mock_api = mock.MagicMock()
+        mock_api.env.realm = 'IPA1.EXAMPLE'
+        mock_api.env.domain = 'ipa1.example'
+        mock_api.env.container_trusts = 'cn=trusts'
+        mock_api.env.basedn = 'dc=ipa1,dc=example'
+
+        # execute_ipa() raises after returning so we capture mocks before
+        # execute() runs the post-dispatch block (find_entries etc.).
+        # We stop execution after dispatch by having execute_ipa raise a
+        # sentinel exception, then verify the mock assertions.
+        class _Sentinel(Exception):
+            pass
+
+        with mock.patch.object(
+            trust_plugin, 'verify_samba_component_presence'
+        ) as mock_samba_check, \
+        mock.patch.object(
+            trust_plugin.trust_add, 'execute_ipa',
+            side_effect=_Sentinel("dispatch confirmed")
+        ) as mock_exec_ipa, \
+        mock.patch.object(
+            trust_plugin.trust_add, 'validate_options', return_value=True
+        ), \
+        mock.patch.object(
+            trust_plugin.trust_add, 'validate_range',
+            return_value=(None, 'range_name', 'S-1-5-21-111')
+        ):
+            cmd = trust_plugin.trust_add(mock_api)
+            # Simulate execute() with trust_type=ipa; expect sentinel after dispatch
+            with pytest.raises(_Sentinel):
+                cmd.execute('ipa2.example', trust_type='ipa',
+                            realm_admin='admin@IPA2.EXAMPLE',
+                            realm_passwd='Secret123!')
+
+        mock_samba_check.assert_not_called()
+        mock_exec_ipa.assert_called_once()

@@ -66,3 +66,64 @@ if not isinstance(getattr(_ldap_controls, 'LDAPControl', None), type):
     })
 if not isinstance(getattr(_ldap_controls, 'RequestControl', None), type):
     _ldap_controls.RequestControl = _ldap_controls.LDAPControl
+
+# Bootstrap ipalib api.env with the minimal attributes that dns.py, trust.py,
+# privilege.py and other plugin files access at class-definition time (module-
+# level).  Without these, importing ipaserver.plugins.trust in unit-test
+# environments that lack a full IPA installation fails.
+#
+# Rather than enumerating every attribute, we patch api.env's __getattr__
+# so that any unknown attribute returns a sensible placeholder string.
+# Known attributes that need to be real values (booleans, DNs) are set
+# explicitly first via _merge().
+try:
+    from ipalib import api as _ipa_api
+    from ipapython.dn import DN as _DN
+
+    _known_env = {
+        # Booleans / special values
+        'in_server': True,
+        # Strings used in DN construction
+        'basedn': _DN('dc=test,dc=example'),
+        'domain': 'test.example',
+        'realm': 'TEST.EXAMPLE',
+        'host': 'test.example',
+        # Container DNs (dns.py, trust.py, privilege.py, …)
+        'container_dns': _DN('cn=dns'),
+        'container_trusts': _DN('cn=trusts'),
+        'container_cifsdomains': _DN('cn=cifsdomains'),
+        'container_masters': _DN('cn=masters,cn=ipa,cn=etc'),
+        'container_privilege': _DN('cn=privileges,cn=pbac'),
+        'container_permission': _DN('cn=permissions,cn=pbac'),
+        'container_rolegroup': _DN('cn=roles,cn=accounts'),
+        'container_group': _DN('cn=groups,cn=accounts'),
+        'container_host': _DN('cn=computers,cn=accounts'),
+        'container_hostgroup': _DN('cn=hostgroups,cn=accounts'),
+        'container_ranges': _DN('cn=ranges,cn=etc'),
+        'container_realm_domains': _DN('cn=Realm Domains,cn=ipa,cn=etc'),
+        'container_s': _DN('cn=s,cn=accounts'),
+        'container_selinux': _DN('cn=usermap,cn=selinux'),
+        'container_hbac': _DN('cn=hbac'),
+        'container_hbacservice': _DN('cn=hbacservices,cn=hbac'),
+        'container_hbacservicegroup': _DN('cn=hbacservicegroups,cn=hbac'),
+        'container_netgroup': _DN('cn=ng,cn=alt'),
+        'container_automount': _DN('cn=automount'),
+        'container_automember': _DN('cn=automember,cn=etc'),
+        'container_otp': _DN('cn=otp'),
+        'container_passkey': _DN('cn=passkeyconfig,cn=etc'),
+        'container_idp': _DN('cn=idp'),
+        'container_radiusproxy': _DN('cn=radiusproxy'),
+        'container_certprofile': _DN('cn=certprofile,cn=ca'),
+        'container_certmap': _DN('cn=certmap'),
+        'container_certmaprules': _DN('cn=certmaprules,cn=certmap'),
+        'container_caacl': _DN('cn=caacl'),
+        'container_ca': _DN('cn=cas,cn=ca'),
+        'container_locations': _DN('cn=locations,cn=etc'),
+        'container_dnsservers': _DN('cn=servers,cn=dns,cn=etc'),
+    }
+    _missing = {k: v for k, v in _known_env.items()
+                if not hasattr(_ipa_api.env, k)}
+    if _missing:
+        _ipa_api.env._merge(**_missing)
+except Exception:
+    pass

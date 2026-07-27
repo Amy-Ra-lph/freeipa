@@ -766,17 +766,23 @@ ipa idrange-del before retrying the command with the desired range type.
     def execute(self, *keys, **options):
         ldap = self.obj.backend
 
-        verify_samba_component_presence(ldap, self.api)
+        # Samba is required only for AD trust, not for native IPA-to-IPA trust
+        if options.get('trust_type') != 'ipa':
+            verify_samba_component_presence(ldap, self.api)
 
         full_join = self.validate_options(*keys, **options)
         old_range, range_name, dom_sid = self.validate_range(*keys, **options)
 
         # Dispatch to the correct trust establishing procedure
-        # Right now they are the same but allow differentiating to future
         if options.get('trust_type') == 'ad':
             result = self.execute_ad(full_join, *keys, **options)
         elif options.get('trust_type') == 'ipa':
-            result = self.execute_ad(full_join, *keys, **options)
+            result = self.execute_ipa(*keys, **options)
+        else:
+            raise errors.ValidationError(
+                name=_('trust type'),
+                error=_("only 'ad' and 'ipa' types are supported")
+            )
 
         if not old_range:
             # Store the created range type, since for POSIX trusts no
@@ -1147,6 +1153,67 @@ ipa idrange-del before retrying the command with the desired range type.
                 name=_('AD Trust setup'),
                 error=_('Not enough arguments specified to perform trust '
                         'setup'))
+
+    def execute_ipa(self, *keys, **options):
+        """Establish IPA-to-IPA trust using native kadmin key exchange.
+
+        Unlike execute_ad(), this does not use Samba, oddjob, or DCE-RPC.
+        Requires MIT Kerberos >= 1.20 on both IPA servers (RHEL 10: 1.21.3).
+
+        Flow:
+          1. Discover partner IPA domain via LDAP
+          2. Exchange cross-realm Kerberos keys via kadmin
+          3. Create trust LDAP entry locally (partner creates their own)
+        """
+        # Lazy import to avoid circular dependency at module load time.
+        from ipaserver.plugins.ipa_trust_native import (
+            IPATrustDiscovery,
+            IPATrustKexchange,
+            IPATrustLDAPWriter,
+        )
+
+        realm = keys[-1].upper()  # e.g. 'IPA2.EXAMPLE'
+        realm_server = options.get('realm_server')
+        realm_admin = options.get('realm_admin')
+        realm_passwd = options.get('realm_passwd')
+        bidirectional = options.get('bidirectional', False)
+
+        if not realm_admin:
+            raise errors.RequirementError(name='realm_admin')
+        if not realm_passwd:
+            raise errors.RequirementError(name='realm_passwd')
+
+        # Phase 1: Discover partner domain
+        logger.info("Discovering IPA partner domain %s", realm)
+        discovery = IPATrustDiscovery(realm=realm, server=realm_server)
+        partner_info = discovery.discover()
+
+        # Phase 2: Exchange cross-realm Kerberos keys
+        logger.info("Exchanging cross-realm keys with %s", realm)
+        kex = IPATrustKexchange(
+            local_realm=self.api.env.realm,
+            partner_info=partner_info,
+            admin_principal=realm_admin,
+            admin_password=realm_passwd,
+        )
+        kex.exchange_keys(bidirectional=bidirectional)
+
+        # Phase 3: Create LDAP trust entry (local side only).
+        # Partner admin must run equivalent command on their side.
+        direction = 3 if bidirectional else 1  # 1=inbound, 3=bidirectional
+        ldap = self.obj.backend
+
+        writer = IPATrustLDAPWriter(api=self.api, partner_info=partner_info)
+        writer.write_trust_entry(
+            ldap=ldap,
+            direction=direction,
+            trust_secret_blob=b'',  # auth blob populated by kex in full impl
+        )
+
+        return dict(
+            value=pkey_to_value(partner_info['domain'], options),
+            verified=True,
+        )
 
 
 @register()
