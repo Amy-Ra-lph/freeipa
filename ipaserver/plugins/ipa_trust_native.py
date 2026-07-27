@@ -122,106 +122,101 @@ class IPATrustKexchange:
         self._ccache_file = None
 
     def exchange_keys(self, bidirectional=False):
-        """Establish cross-realm Kerberos principals on both KDCs.
+        """Establish cross-realm Kerberos principals with identical keys on both KDCs.
 
-        Inbound direction (partner → local):
-          krbtgt/PARTNER@LOCAL — local issues cross-realm TGTs into PARTNER.
-          Same key is stored on both KDCs so the partner can validate it.
+        Inbound (partner users access local resources):
+          krbtgt/LOCAL@PARTNER — local generates key, synced to remote
 
-        Outbound direction (local → partner, only if bidirectional=True):
-          krbtgt/LOCAL@PARTNER — partner issues cross-realm TGTs into LOCAL.
-          Same key stored on both KDCs.
+        Outbound (local users access partner resources, only if bidirectional=True):
+          krbtgt/PARTNER@LOCAL — remote generates key, synced to local
 
         Args:
             bidirectional: If True, establish both directions.
         """
         from ipaserver.install import installutils
 
-        # Authenticate to partner kadmin once; reuse ticket for all remote ops.
-        self._kinit_remote_admin()
-
         try:
-            # Direction: local issues cross-realm TGTs toward partner.
-            # Both KDCs must hold krbtgt/PARTNER@LOCAL with identical key.
-            self._setup_direction(
-                local_principal=(
-                    f'krbtgt/{self.partner_realm}@{self.local_realm}'
-                ),
-                remote_principal=(
-                    f'krbtgt/{self.partner_realm}@{self.local_realm}'
-                ),
-                installutils=installutils,
+            # Authenticate to partner kadmin once; reuse ticket for all ops.
+            # Must be inside try so _cleanup_ccache() runs even if kinit fails.
+            self._kinit_remote_admin()
+
+            # Inbound: partner users access local resources.
+            # Both KDCs must hold krbtgt/LOCAL@PARTNER with the identical key.
+            # LOCAL is the resource realm and is the canonical key source.
+            inbound_principal = (
+                f'krbtgt/{self.local_realm}@{self.partner_realm}'
             )
+            self._sync_principal_from_local(inbound_principal, installutils)
 
             if bidirectional:
-                # Direction: partner issues cross-realm TGTs toward local.
-                # Both KDCs must hold krbtgt/LOCAL@PARTNER with identical key.
-                self._setup_direction(
-                    local_principal=(
-                        f'krbtgt/{self.local_realm}@{self.partner_realm}'
-                    ),
-                    remote_principal=(
-                        f'krbtgt/{self.local_realm}@{self.partner_realm}'
-                    ),
-                    installutils=installutils,
+                # Outbound: local users access partner resources.
+                # Both KDCs must hold krbtgt/PARTNER@LOCAL with identical key.
+                # PARTNER is the resource realm and is the canonical key source.
+                outbound_principal = (
+                    f'krbtgt/{self.partner_realm}@{self.local_realm}'
                 )
+                self._sync_principal_from_remote(outbound_principal, installutils)
         finally:
             self._cleanup_ccache()
 
-    def _setup_direction(self, local_principal, remote_principal, installutils):
-        """Set up one cross-realm direction.
+    def _sync_principal_from_local(self, principal, installutils):
+        """Create principal on LOCAL KDC, export key, import same key on REMOTE.
 
-        Algorithm (prevents string-to-key re-derivation on either side):
-          1. Create principal locally with random key.
-          2. Export local key to a temp keytab.
-          3. Create same principal on remote with random key.
-          4. Export remote key; import it into local KDB (both now share key).
-          5. Import local key into remote KDB (both now share the same key).
-
-        The final state: both KDCs hold the same raw key for the principal,
-        so cross-realm TGT validation succeeds without string-to-key issues.
+        Both KDCs end up holding the same key for this principal.
+        LOCAL is the canonical key source.
 
         Args:
-            local_principal: Principal name for local KDB operations.
-            remote_principal: Principal name for remote KDB operations
-                (same name as local_principal in current usage).
-            installutils: ipaserver.install.installutils module reference.
+            principal: Kerberos principal name (same on both KDCs)
+            installutils: ipaserver.install.installutils module
         """
-        # Outer context: local keytab deleted when block exits.
         with tempfile.NamedTemporaryFile(
             suffix='.keytab', prefix='ipa_trust_local_', delete=True
-        ) as local_kt_file:
-            local_keytab = local_kt_file.name
+        ) as kt_file:
+            local_keytab = kt_file.name
 
-            # Step 1: Create principal locally with random key.
-            installutils.kadmin_addprinc(local_principal)
+            # Step 1: Create on local with random key.
+            installutils.kadmin_addprinc(principal)
 
-            # Step 2: Export local key to keytab.
-            installutils.kadmin_ktadd_export(local_principal, local_keytab)
+            # Step 2: Export local key to temp keytab.
+            installutils.kadmin_ktadd_export(principal, local_keytab)
 
-            # Step 3: Create same principal on remote with random key.
-            self._remote_kadmin_addprinc(remote_principal)
+            # Step 3: Create on remote with a temporary random key.
+            self._remote_kadmin_addprinc(principal)
 
-            # Step 4: Export remote key; import it into local KDB.
-            remote_keytab_bytes = self._remote_kadmin_ktadd_export(
-                remote_principal
-            )
-            with tempfile.NamedTemporaryFile(
-                suffix='.keytab', prefix='ipa_trust_remote_', delete=True
-            ) as remote_kt_file:
-                remote_kt_file.write(remote_keytab_bytes)
-                remote_kt_file.flush()
-                installutils.kadmin_modprinc_loadkeys(
-                    local_principal, remote_kt_file.name
-                )
+            # Step 4: Import local key into remote → remote now holds same key.
+            self._remote_kadmin_modprinc_loadkeys(principal, local_keytab)
 
-            # Step 5: Import local key into remote KDB.
-            self._remote_kadmin_modprinc_loadkeys(remote_principal, local_keytab)
+        logger.info("Synced %s key from local to remote KDC", principal)
 
-        logger.info(
-            "Cross-realm key exchange complete for %s ↔ %s",
-            local_principal, self.partner_hostname,
-        )
+    def _sync_principal_from_remote(self, principal, installutils):
+        """Create principal on REMOTE KDC, export key, import same key on LOCAL.
+
+        Both KDCs end up holding the same key for this principal.
+        REMOTE is the canonical key source.
+
+        Args:
+            principal: Kerberos principal name (same on both KDCs)
+            installutils: ipaserver.install.installutils module
+        """
+        # Step 1: Create on remote with random key.
+        self._remote_kadmin_addprinc(principal)
+
+        # Step 2: Export remote key as bytes (kadmin writes keytab locally).
+        remote_keytab_bytes = self._remote_kadmin_ktadd_export(principal)
+
+        with tempfile.NamedTemporaryFile(
+            suffix='.keytab', prefix='ipa_trust_remote_', delete=True
+        ) as kt_file:
+            kt_file.write(remote_keytab_bytes)
+            kt_file.flush()
+
+            # Step 3: Create on local with a temporary random key.
+            installutils.kadmin_addprinc(principal)
+
+            # Step 4: Import remote key into local → local now holds same key.
+            installutils.kadmin_modprinc_loadkeys(principal, kt_file.name)
+
+        logger.info("Synced %s key from remote to local KDC", principal)
 
     def _kinit_remote_admin(self):
         """Obtain a Kerberos ticket for the partner admin principal.

@@ -259,7 +259,7 @@ class TestIPATrustKexchange:
         )
 
     def test_exchange_keys_creates_local_cross_realm_principal(self):
-        """exchange_keys() calls kadmin_addprinc for krbtgt/PARTNER@LOCAL."""
+        """exchange_keys() syncs krbtgt/LOCAL@PARTNER with identical key to both KDCs."""
         from ipaserver.install import installutils
 
         kex = self._make_kexchange()
@@ -268,7 +268,7 @@ class TestIPATrustKexchange:
              mock.patch.object(installutils, 'kadmin_addprinc') as mock_add, \
              mock.patch.object(installutils, 'kadmin_ktadd_export') as mock_exp, \
              mock.patch.object(installutils, 'kadmin_modprinc_loadkeys'), \
-             mock.patch.object(kex, '_remote_kadmin_addprinc'), \
+             mock.patch.object(kex, '_remote_kadmin_addprinc') as mock_remote_add, \
              mock.patch.object(kex, '_remote_kadmin_ktadd_export') as mock_remote_exp, \
              mock.patch.object(kex, '_remote_kadmin_modprinc_loadkeys'):
 
@@ -277,8 +277,10 @@ class TestIPATrustKexchange:
 
             kex.exchange_keys(bidirectional=False)
 
-        # Must create local principal for inbound direction
-        mock_add.assert_any_call('krbtgt/IPA2.EXAMPLE@IPA1.EXAMPLE')
+        # Inbound principal: krbtgt/LOCAL@PARTNER (IPA1 is local, IPA2 is partner)
+        # LOCAL generates the key, REMOTE gets the same key imported.
+        mock_add.assert_called_with('krbtgt/IPA1.EXAMPLE@IPA2.EXAMPLE')
+        mock_remote_add.assert_called_with('krbtgt/IPA1.EXAMPLE@IPA2.EXAMPLE')
 
     def test_exchange_keys_bidirectional_creates_both_directions(self):
         """exchange_keys(bidirectional=True) creates principals for both directions."""
@@ -314,3 +316,16 @@ class TestIPATrustKexchange:
         assert 'kadmin' in call_args[0]
         assert '-s' in call_args  # explicit server
         assert 'server.ipa2.example' in call_args
+
+    def test_remote_kadmin_raises_on_non_zero_exit(self):
+        """_remote_kadmin raises RemoteRetrieveError when kadmin exits non-zero."""
+        from ipalib import errors
+        kex = self._make_kexchange()
+        with mock.patch('subprocess.run') as mock_run:
+            mock_run.return_value = mock.MagicMock(
+                returncode=1,
+                stdout=b'',
+                stderr=b'kadmin: Insufficient access',
+            )
+            with pytest.raises(errors.RemoteRetrieveError):
+                kex._remote_kadmin('addprinc -randkey test@REALM')

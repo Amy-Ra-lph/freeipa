@@ -53,3 +53,16 @@ _ldap.SCOPE_SUBTREE = 2
 _ldap.INVALID_CREDENTIALS = 49
 _ldap.NO_SUCH_OBJECT = 32
 _ldap.SERVER_DOWN = -1
+_ldap.OPT_SERVER_CONTROLS = 0x12
+
+# ldap.controls needs a real class for LDAPControl / RequestControl so that
+# `class ExtendedDNControl(LDAPControl)` in dcerpc.py creates a real Python
+# class rather than a MagicMock.  A MagicMock base triggers Python 3.14's
+# __mro_entries__ path and produces a mock class that fails on repeated calls.
+_ldap_controls = sys.modules['ldap.controls']
+if not isinstance(getattr(_ldap_controls, 'LDAPControl', None), type):
+    _ldap_controls.LDAPControl = type('LDAPControl', (), {
+        '__init__': lambda self, *a, **kw: None
+    })
+if not isinstance(getattr(_ldap_controls, 'RequestControl', None), type):
+    _ldap_controls.RequestControl = _ldap_controls.LDAPControl
