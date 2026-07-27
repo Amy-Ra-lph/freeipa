@@ -345,3 +345,78 @@ class IPATrustKexchange:
         self._remote_kadmin(
             f'modprinc -loadkeys {local_keytab_path} {principal}'
         )
+
+
+class IPATrustLDAPWriter:
+    """Create the IPA LDAP trust entry for an IPA-to-IPA trust.
+
+    Writes to cn=DOMAIN,cn=ad,cn=trusts,<basedn> without needing a Samba TDO.
+    The trust entry is the source of truth for IPA's KDB plugin cross-realm
+    key handling (ipaNTTrustAuthIncoming/Outgoing) and for SSSD user lookup.
+
+    Args:
+        api: IPA API object (provides env.container_trusts, env.basedn)
+        partner_info: Dict from IPATrustDiscovery.discover()
+    """
+
+    # ipaNTTrustType values:
+    # 1 = NT4 downlevel (NT 4.0 workgroup)
+    # 2 = uplevel (Active Directory / MIT Kerberos)
+    # Using 2 for IPA-to-IPA (both are Kerberos-native)
+    TRUST_TYPE_UPLEVEL = '2'
+
+    # ipaNTTrustAttributes: FOREST_TRANSITIVE = 8
+    TRUST_ATTR_FOREST_TRANSITIVE = '8'
+
+    def __init__(self, api, partner_info):
+        self.api = api
+        self.partner_info = partner_info
+
+    def write_trust_entry(self, ldap, direction, trust_secret_blob):
+        """Create the cn=PARTNER,cn=ad,cn=trusts LDAP entry.
+
+        Args:
+            ldap: IPA ldap2 backend connection
+            direction: Trust direction int (1=inbound, 2=outbound, 3=bidirectional)
+            trust_secret_blob: Encrypted trust auth blob (ipaNTTrustAuthIncoming)
+
+        Returns:
+            DN of the created entry
+        """
+        domain = self.partner_info['domain']
+        realm = self.partner_info['realm']
+        sid = self.partner_info['sid']
+
+        # NetBIOS name: realm without dots, truncated to 15 chars
+        flatname = realm.replace('.', '')[:15]
+
+        dn = ldap.make_dn(
+            'cn={domain},cn=ad,{container},{base}'.format(
+                domain=domain,
+                container=self.api.env.container_trusts,
+                base=self.api.env.basedn,
+            )
+        )
+
+        entry_attrs = ldap.make_entry(dn, {
+            'objectclass': [b'ipaNTTrustedDomain', b'ipaIDObject', b'top'],
+            'cn': [domain],
+            'ipantflatname': [flatname],
+            'ipanttrusteddomainsid': [sid],
+            'ipanttrusttype': [self.TRUST_TYPE_UPLEVEL],
+            'ipanttrustattributes': [self.TRUST_ATTR_FOREST_TRANSITIVE],
+            'ipanttrustdirection': [str(direction)],
+            'ipanttrustpartner': [domain],
+            'ipanttrustauthincoming': [trust_secret_blob],
+            'ipanttrustauthoutgoing': [trust_secret_blob],
+        })
+
+        # Add OIDC endpoint if discovered
+        if self.partner_info.get('oidc_endpoint'):
+            entry_attrs['ipaoidcfederationendpoint'] = [
+                self.partner_info['oidc_endpoint']
+            ]
+
+        ldap.add_entry(entry_attrs)
+        logger.info("Created trust LDAP entry for %s at %s", domain, dn)
+        return dn

@@ -329,3 +329,132 @@ class TestIPATrustKexchange:
             )
             with pytest.raises(errors.RemoteRetrieveError):
                 kex._remote_kadmin('addprinc -randkey test@REALM')
+
+
+class TestIPATrustLDAPWriter:
+    """Tests for IPATrustLDAPWriter LDAP entry creation."""
+
+    PARTNER_INFO = {
+        'realm': 'IPA2.EXAMPLE',
+        'domain': 'ipa2.example',
+        'hostname': 'server.ipa2.example',
+        'sid': 'S-1-5-21-111-222-333',
+        'is_ipa': True,
+        'oidc_endpoint': None,
+    }
+
+    def _make_writer(self, partner_info=None):
+        from ipaserver.plugins.ipa_trust_native import IPATrustLDAPWriter
+        mock_api = mock.MagicMock()
+        mock_api.env.container_trusts = 'cn=trusts'
+        mock_api.env.basedn = 'dc=ipa1,dc=example'
+        return IPATrustLDAPWriter(
+            api=mock_api,
+            partner_info=partner_info or self.PARTNER_INFO,
+        )
+
+    def test_write_trust_entry_sets_required_attributes(self):
+        """write_trust_entry creates LDAP entry with ipaNTTrustedDomain attrs."""
+        writer = self._make_writer()
+        mock_ldap = mock.MagicMock()
+        mock_ldap.make_dn.return_value = 'cn=ipa2.example,cn=ad,cn=trusts,dc=ipa1,dc=example'
+
+        # Capture the attrs dict passed to make_entry; return it as the entry
+        def make_entry_side_effect(dn, attrs):
+            return attrs
+
+        mock_ldap.make_entry.side_effect = make_entry_side_effect
+
+        writer.write_trust_entry(
+            ldap=mock_ldap,
+            direction=3,  # bidirectional
+            trust_secret_blob=b'\x00\x01',
+        )
+
+        # The entry passed to add_entry is what was returned by make_entry
+        call_entry = mock_ldap.add_entry.call_args[0][0]
+        assert b'ipaNTTrustedDomain' in call_entry['objectclass']
+        assert call_entry['ipanttrusttype'] == ['2']
+        assert call_entry['ipanttrustdirection'] == ['3']
+        assert call_entry['ipanttrusteddomainsid'] == ['S-1-5-21-111-222-333']
+        assert call_entry['ipanttrustpartner'] == ['ipa2.example']
+
+    def test_write_trust_entry_netbios_from_realm(self):
+        """Flat NetBIOS name derived from realm by stripping dots."""
+        writer = self._make_writer()
+        mock_ldap = mock.MagicMock()
+        mock_ldap.make_dn.return_value = 'cn=ipa2.example,cn=trusts'
+
+        def make_entry_side_effect(dn, attrs):
+            return attrs
+
+        mock_ldap.make_entry.side_effect = make_entry_side_effect
+
+        writer.write_trust_entry(
+            ldap=mock_ldap, direction=1, trust_secret_blob=b''
+        )
+
+        call_entry = mock_ldap.add_entry.call_args[0][0]
+        # IPA2.EXAMPLE -> IPA2EXAMPLE
+        assert call_entry['ipantflatname'] == ['IPA2EXAMPLE']
+
+    def test_write_trust_entry_includes_oidc_endpoint_when_present(self):
+        """OIDC endpoint is added to entry if present in partner_info."""
+        partner_info = self.PARTNER_INFO.copy()
+        partner_info['oidc_endpoint'] = 'https://ipa2.example/.well-known/openid-configuration'
+        writer = self._make_writer(partner_info=partner_info)
+        mock_ldap = mock.MagicMock()
+        mock_ldap.make_dn.return_value = 'cn=ipa2.example,cn=ad,cn=trusts,dc=ipa1,dc=example'
+
+        def make_entry_side_effect(dn, attrs):
+            return attrs
+
+        mock_ldap.make_entry.side_effect = make_entry_side_effect
+
+        writer.write_trust_entry(
+            ldap=mock_ldap, direction=2, trust_secret_blob=b'secret'
+        )
+
+        call_entry = mock_ldap.add_entry.call_args[0][0]
+        assert 'ipaoidcfederationendpoint' in call_entry
+        assert call_entry['ipaoidcfederationendpoint'] == [
+            'https://ipa2.example/.well-known/openid-configuration'
+        ]
+
+    def test_write_trust_entry_omits_oidc_endpoint_when_absent(self):
+        """OIDC endpoint is not added to entry if absent from partner_info."""
+        writer = self._make_writer()
+        mock_ldap = mock.MagicMock()
+        mock_ldap.make_dn.return_value = 'cn=ipa2.example,cn=ad,cn=trusts,dc=ipa1,dc=example'
+
+        def make_entry_side_effect(dn, attrs):
+            return attrs
+
+        mock_ldap.make_entry.side_effect = make_entry_side_effect
+
+        writer.write_trust_entry(
+            ldap=mock_ldap, direction=2, trust_secret_blob=b'secret'
+        )
+
+        call_entry = mock_ldap.add_entry.call_args[0][0]
+        assert 'ipaoidcfederationendpoint' not in call_entry
+
+    def test_write_trust_entry_auth_blobs(self):
+        """Trust auth blobs are stored in ipaNTTrustAuthIncoming/Outgoing."""
+        writer = self._make_writer()
+        mock_ldap = mock.MagicMock()
+        mock_ldap.make_dn.return_value = 'cn=ipa2.example,cn=ad,cn=trusts,dc=ipa1,dc=example'
+        secret = b'encrypted_trust_secret_123'
+
+        def make_entry_side_effect(dn, attrs):
+            return attrs
+
+        mock_ldap.make_entry.side_effect = make_entry_side_effect
+
+        writer.write_trust_entry(
+            ldap=mock_ldap, direction=3, trust_secret_blob=secret
+        )
+
+        call_entry = mock_ldap.add_entry.call_args[0][0]
+        assert call_entry['ipanttrustauthincoming'] == [secret]
+        assert call_entry['ipanttrustauthoutgoing'] == [secret]
