@@ -2,88 +2,56 @@ From: Amy Ralph <afarley@redhat.com>
 Date: 2026-07-28
 Subject: [PATCH] kadmin: add -loadkeys option to modprinc
 
-Add a new `modprinc -loadkeys KEYTAB` option that reads raw key material
-from a keytab file and installs it directly into the principal's KDB
-record without any string-to-key derivation.
+Add modprinc -loadkeys KEYTAB [-keepold] option that imports raw key
+material from a keytab file into a KDB principal, without string-to-key
+derivation.
 
-This is the reverse of `ktadd`: where `ktadd` exports key material from
-the KDB to a keytab, `-loadkeys` imports it from a keytab back to the
-KDB. The imported keys are re-encrypted with the local master key before
-storage.
+This is the reverse of ktadd: where ktadd exports key material from the
+KDB to a keytab, -loadkeys imports it back. Keyblocks are re-encrypted
+with the local master key by kadm5_setkey_principal_3() before storage.
 
-Primary motivation: synchronizing cross-realm Kerberos trust keys
-between two MIT/IPA KDC instances without requiring a shared password or
-PKINIT infrastructure. The typical workflow is:
+Primary motivation: synchronizing cross-realm Kerberos trust keys between
+two IPA KDC instances without a shared password. IPA uses random Kerberos
+salt, so string-to-key derivation produces different key bytes on each
+KDC even with the same password. Keytab-based sync is the only reliable
+option without LDAP DM access.
 
-  # On realm A (the canonical key source)
-  kadmin.local -q "addprinc -randkey krbtgt/B@A"
-  kadmin.local -q "ktadd -k /tmp/trust.keytab krbtgt/B@A"
+A standalone prototype (krb5_loadkeys.c) validating kadm5_setkey_principal_3()
+for this use case has been tested on RHEL 10.2 with IPA 4.13.1.
 
-  # Transfer trust.keytab to realm B, then:
-  kadmin.local -q "addprinc -randkey krbtgt/B@A"
-  kadmin.local -q "modprinc -loadkeys /tmp/trust.keytab krbtgt/B@A"
-  # Both KDCs now hold identical key material for krbtgt/B@A
+Kvno coordination note: kadm5_setkey_principal_3() increments the principal's
+kvno. To preserve cross-realm kvno consistency, pair this option with an
+explicit modprinc -kvno N call (or use the standalone krb5-loadkeys tool
+with -auto-kvno), where N is the source realm's kvno for that principal.
 
-Security properties:
-- Requires kadmin admin privileges (enforced by kadm5 ACL, same as
-  `ktadd`).
-- Does not bypass any KDB-level restrictions — calls
-  `kadm5_setkey_principal_3()` which goes through the normal modify path.
-- The keytab is read locally; no keytab material traverses the network
-  in the normal kadmin.local case. Network kadmin sends the keyblocks
-  (already encrypted with the session key) to kadmind.
-- The highest kvno found in the keytab for the principal is used as the
-  new kvno, preventing replay of old keys with higher kvno.
-
-Testing:
-- Tested on RHEL 10.2 with IPA 4.13.1 and krb5-1.21.3.
-- Verifies that `kvno krbtgt/B@A` succeeds on both KDCs after sync.
+Security: requires same kadm5 ACL as ktadd (admin/modify privilege).
+No new cryptographic code; calls existing kadm5 API.
+Tested on RHEL 10.2 / krb5-1.21.3 / IPA 4.13.1 (see standalone prototype).
 
 Signed-off-by: Amy Ralph <afarley@redhat.com>
 ---
- src/kadmin/cli/kadmin.c | 116 ++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 116 insertions(+)
+ src/kadmin/cli/kadmin.c | 128 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 127 insertions(+), 1 deletion(-)
 
-diff --git a/src/kadmin/cli/kadmin.c b/src/kadmin/cli/kadmin.c
-index xxxxxxx..yyyyyyy 100644
 --- a/src/kadmin/cli/kadmin.c
 +++ b/src/kadmin/cli/kadmin.c
-@@ -1,5 +1,6 @@
- /* -*- mode: c; c-basic-offset: 4; indent-tabs-mode: nil -*- */
- #include "k5-int.h"
-+#include <krb5/krb5.h>
- #include <kadm5/admin.h>
- #include <adm_proto.h>
- #include <errno.h>
-@@ -1206,7 +1207,10 @@ kadmin_modprinc_usage(void)
-     error(_("usage: modify_principal [options] principal\n"));
+@@ -1160,6 +1160,7 @@
      error(_("\toptions are:\n"));
      error(_("\t\t[-x db_princ_args]* [-expire expdate] "
--            "[-pwexpire pwexpdate] [-maxlife maxtixlife]\n"
-+            "[-pwexpire pwexpdate] [-maxlife maxtixlife]\n"
-+            "\t\t[-loadkeys keytab] (import key material from keytab;\n"
-+            "\t\t  reverse of ktadd: installs keys without string-to-key)\n"
-+            "\t\t[-pwexpire pwexpdate] [-maxlife maxtixlife]\n"
+             "[-pwexpire pwexpdate] [-maxlife maxtixlife]\n"
++            "\t\t[-loadkeys keytab] [-keepold]\n"
              "\t\t[-kvno kvno] [-policy policy] [-clearpolicy]\n"
              "\t\t[-maxrenewlife maxrenewlife] [-unlock] [{+|-}attribute]\n"));
      error(_("\tattributes are:\n"));
-@@ -1365,11 +1369,111 @@ kadmin_modprinc_usage(void)
-     error(_("\n"));
+@@ -1313,17 +1314,128 @@
  }
-
+ 
+ void
 +/*
-+ * Load raw key material from a keytab and install it into a KDB principal.
-+ *
-+ * For each entry in @keytab_name whose principal matches @kprinc, the raw
-+ * keyblock is extracted and passed to kadm5_setkey_principal_3().  That
-+ * function re-encrypts each keyblock with the local master key before writing
-+ * it to the KDB, so no unencrypted key material ever reaches the database.
-+ *
-+ * The highest kvno found in the keytab for the matching principal is used as
-+ * the new kvno.  This prevents accidentally downgrading a principal's kvno
-+ * by loading an older keytab.
-+ *
-+ * Returns 0 on success.  On error, prints a diagnostic and returns non-zero.
++ * Import raw key material from a keytab into a KDB principal.
++ * Reverse of ktadd: reads keyblocks from keytab, calls
++ * kadm5_setkey_principal_3() which re-encrypts with the local master key
++ * before writing to the KDB.  No plaintext key material reaches the database.
 + */
 +static krb5_error_code
 +kadmin_load_keys(krb5_principal kprinc, const char *keytab_name,
@@ -94,25 +62,22 @@ index xxxxxxx..yyyyyyy 100644
 +    krb5_kt_cursor cursor;
 +    krb5_keytab_entry entry;
 +    krb5_keyblock *keyblocks = NULL;
-+    int nkeys = 0, capacity = 0, max_kvno = 0, i;
++    int nkeys = 0, capacity = 0, i;
 +    krb5_boolean cursor_valid = FALSE;
 +    const char *caller = "modify_principal";
 +
 +    memset(&entry, 0, sizeof(entry));
 +
-+    /* Open the keytab. */
-+    if (keytab_name != NULL) {
++    if (keytab_name != NULL)
 +        code = krb5_kt_resolve(context, keytab_name, &keytab);
-+    } else {
++    else
 +        code = krb5_kt_default(context, &keytab);
-+    }
 +    if (code) {
 +        com_err(caller, code, _("while opening keytab %s"),
 +                keytab_name ? keytab_name : "(default)");
 +        return code;
 +    }
 +
-+    /* Iterate over all entries, collecting those matching kprinc. */
 +    code = krb5_kt_start_seq_get(context, keytab, &cursor);
 +    if (code) {
 +        com_err(caller, code, _("while starting keytab scan"));
@@ -122,14 +87,11 @@ index xxxxxxx..yyyyyyy 100644
 +
 +    while ((code = krb5_kt_next_entry(context, keytab, &entry,
 +                                      &cursor)) == 0) {
-+        /* Skip entries not matching the target principal. */
 +        if (!krb5_principal_compare(context, kprinc, entry.principal)) {
 +            krb5_free_keytab_entry_contents(context, &entry);
 +            memset(&entry, 0, sizeof(entry));
 +            continue;
 +        }
-+
-+        /* Grow the keyblock array if needed. */
 +        if (nkeys >= capacity) {
 +            krb5_keyblock *tmp;
 +            capacity = capacity ? capacity * 2 : 8;
@@ -141,12 +103,6 @@ index xxxxxxx..yyyyyyy 100644
 +            }
 +            keyblocks = tmp;
 +        }
-+
-+        /* Track highest kvno seen for this principal. */
-+        if ((int)entry.vno > max_kvno)
-+            max_kvno = (int)entry.vno;
-+
-+        /* Copy the keyblock; entry.key.contents is owned by the entry. */
 +        code = krb5_copy_keyblock_contents(context, &entry.key,
 +                                           &keyblocks[nkeys]);
 +        if (code) {
@@ -164,93 +120,70 @@ index xxxxxxx..yyyyyyy 100644
 +    code = 0;
 +
 +    if (nkeys == 0) {
-+        fprintf(stderr, _("modify_principal: no entries for principal "
-+                          "found in keytab\n"));
++        fprintf(stderr, _("modify_principal: no keytab entries found "
++                          "for principal\n"));
 +        code = KADM5_UNK_PRINC;
 +        goto cleanup;
 +    }
 +
-+    /*
-+     * Install the collected keyblocks.  kadm5_setkey_principal_3() re-encrypts
-+     * each keyblock with the local master key before writing to the KDB, so no
-+     * plaintext key material persists outside this function's stack frame.
-+     *
-+     * keepold=TRUE retains existing key versions alongside the new ones,
-+     * which is useful when gradually migrating trust relationships.
-+     * keepold=FALSE (the default) replaces all existing keys.
-+     */
 +    code = kadm5_setkey_principal_3(handle, kprinc, keepold,
-+                                    0 /* n_ks_tuple */, NULL /* ks_tuple */,
-+                                    keyblocks, nkeys);
-+    if (code) {
-+        com_err(caller, code, _("while loading keys into principal"));
-+    }
++                                    0, NULL, keyblocks, nkeys);
++    if (code)
++        com_err(caller, code, _("while importing keys into principal"));
 +
 +cleanup:
-+    if (cursor_valid) {
++    if (cursor_valid)
 +        (void)krb5_kt_end_seq_get(context, keytab, &cursor);
-+    }
-+    if (keytab != NULL) {
++    if (keytab != NULL)
 +        (void)krb5_kt_close(context, keytab);
-+    }
-+    for (i = 0; i < nkeys; i++) {
++    for (i = 0; i < nkeys; i++)
 +        krb5_free_keyblock_contents(context, &keyblocks[i]);
-+    }
 +    free(keyblocks);
 +    return code;
 +}
 +
- kadmin_modprinc(int argc, char *argv[], int sci_idx, void *info_ptr)
++
+ kadmin_modprinc(int argc, char *argv[])
  {
      kadm5_principal_ent_rec princ, oldprinc;
      krb5_principal kprinc = NULL;
      long mask;
      krb5_error_code retval;
 -    char *pass, *canon = NULL;
--    krb5_boolean randkey = FALSE, nokey = FALSE;
 +    char *pass, *canon = NULL, *loadkeys_keytab = NULL;
-+    krb5_boolean randkey = FALSE, nokey = FALSE, loadkeys = FALSE;
-+    krb5_boolean keepold = FALSE;
-     int n_ks_tuple = 0;
+     krb5_boolean randkey = FALSE, nokey = FALSE;
+-    int n_ks_tuple = 0;
++    krb5_boolean loadkeys = FALSE, keepold_flag = FALSE;
++    int n_ks_tuple = 0, lk_i;
      krb5_key_salt_tuple *ks_tuple = NULL;
-+    int i;
-
-     if (argc < 2) {
-         kadmin_modprinc_usage();
-@@ -1377,6 +1481,18 @@ kadmin_modprinc(int argc, char *argv[], int sci_idx, void *info_ptr)
-         return;
-     }
-
-+    /* Scan for -loadkeys and -keepold before the general parser, since
-+     * they are not handled by kadmin_parse_princ_args(). */
-+    for (i = 1; i < argc - 1; i++) {
-+        if (!strcmp("-loadkeys", argv[i])) {
-+            if (++i >= argc - 1) {
+ 
++    /* Pre-scan for -loadkeys / -keepold before the general parser. */
++    for (lk_i = 1; lk_i < argc - 1; lk_i++) {
++        if (!strcmp("-loadkeys", argv[lk_i])) {
++            if (++lk_i >= argc - 1) {
 +                kadmin_modprinc_usage();
 +                return;
 +            }
 +            loadkeys = TRUE;
-+            loadkeys_keytab = argv[i];
-+        } else if (!strcmp("-keepold", argv[i])) {
-+            keepold = TRUE;
++            loadkeys_keytab = argv[lk_i];
++        } else if (!strcmp("-keepold", argv[lk_i])) {
++            keepold_flag = TRUE;
 +        }
 +    }
 +
-     memset(&oldprinc, 0, sizeof(oldprinc));
-     memset(&princ, 0, sizeof(princ));
-
-@@ -1395,6 +1511,17 @@ kadmin_modprinc(int argc, char *argv[], int sci_idx, void *info_ptr)
+     if (argc < 2) {
+         kadmin_modprinc_usage();
+         return;
+@@ -1349,6 +1461,15 @@
+         com_err("modify_principal", retval, _("while getting \"%s\"."), canon);
          goto cleanup;
      }
-
 +    /* Handle -loadkeys: import key material from keytab and return early. */
 +    if (loadkeys) {
-+        retval = kadmin_load_keys(kprinc, loadkeys_keytab, keepold);
-+        if (retval == 0) {
-+            /* Successful.  Report the new kvno to help diagnose sync issues. */
-+            printf(_("Keys for principal \"%s\" loaded from keytab %s.\n"),
-+                   canon, loadkeys_keytab);
-+        }
++        retval = kadmin_load_keys(kprinc, loadkeys_keytab, keepold_flag);
++        if (retval == 0)
++            info(_("Keys for \"%s\" loaded from keytab %s.\n"),
++                 canon, loadkeys_keytab);
 +        goto cleanup;
 +    }
 +

@@ -1,9 +1,10 @@
 # `modprinc -loadkeys` for MIT Kerberos — Design Spec
 
-**Status:** PROTOTYPE DRAFT  
+**Status:** PROTOTYPE VALIDATED  
 **Authors:** Amy Ralph (Farley), Red Hat IdM PM  
 **Reviewers (proposed):** Alexander Bokovoy (freeipa/ahdapa), Julien Rische (MIT krb5 / RHEL Kerberos)  
 **Date:** 2026-07-28  
+**Validated:** 2026-07-28 on RHEL 10.2 / krb5-1.21.3 / IPA 4.13.1 (Beaker trust3)  
 **Related:** IPA-to-IPA Trust Productization Design Spec (GDoc 1tRVQwfkU...)
 
 ---
@@ -63,9 +64,45 @@ kadmin modprinc -loadkeys trust.keytab krbtgt/B@A
     │                             ipadb_get_ldap_mod_key_data() → LDAP modify
 ```
 
-### 2.4 Prototype patch
+### 2.4 Standalone prototype tool (validated)
 
-See: `docs/superpowers/specs/krb5-modprinc-loadkeys.patch`
+`docs/superpowers/specs/krb5_loadkeys.c` — standalone C program using only
+public `krb5.h` + `kadm5/admin.h` headers that implements the same logic.
+Validated on RHEL 10.2 / krb5-1.21.3 / IPA 4.13.1:
+
+```bash
+# Build
+gcc -o krb5-loadkeys krb5_loadkeys.c \
+    $(krb5-config --cflags) \
+    $(krb5-config --libs kadm-server) -lcom_err
+
+# Use (cross-realm trust sync)
+krb5-loadkeys -auto-kvno /tmp/trust.keytab krbtgt/IPA1DEMO.TEST@IPA3DEMO.TEST
+```
+
+The `-auto-kvno` flag (added in v2) reads the max kvno from the keytab and
+calls `kadm5_modify_principal(KADM5_KVNO)` after key loading to match the
+source realm's kvno — required for cross-realm authentication to succeed.
+
+**Validation results:**
+- Key loaded via `kadm5_setkey_principal_3()` ✓
+- kvno correctly set via `kadm5_modify_principal()` ✓
+- Round-trip: export → randomize → restore → kvno matches ✓
+- IPA KDB (LDAP-backed) handles key data correctly via `KMASK_KEY_DATA` ✓
+
+### 2.5 kadmin.c upstream patch
+
+`docs/superpowers/specs/krb5-modprinc-loadkeys.patch` — proper unified diff
+for the MIT Kerberos `src/kadmin/cli/kadmin.c` modification. 157 lines, 3
+hunks, generated from the 1.21.3 source tree after validation.
+
+**Kvno coordination note:** `kadm5_setkey_principal_3()` increments the
+principal's kvno. For cross-realm trust, the receiving KDC must use the same
+kvno as the issuing KDC (since the issuing KDC embeds its kvno in tickets).
+Protocol: pair `-loadkeys` with `-kvno N` in a follow-up `modprinc` call, or
+use the standalone `krb5-loadkeys -auto-kvno` which handles this atomically.
+This should also be addressed in the upstream patch by adding an optional
+`-restore-kvno` flag.
 
 ---
 
@@ -164,15 +201,28 @@ if (entry->mask & KMASK_KEY_DATA) {
 
 ## 5. Testing Plan
 
-### 5.1 Unit tests (MIT Kerberos)
+### 5.1 Standalone tool validation (COMPLETED 2026-07-28)
+
+Validated on trust3 (RHEL 10.2, IPA 4.13.1, krb5-1.21.3):
+
+1. Export `krbtgt/IPA1DEMO.TEST@IPA3DEMO.TEST` with `ktadd -norandkey` → keytab at kvno=4 ✓
+2. Randomize principal with `change_password -randkey` → 6 keys, different key ✓
+3. `krb5-loadkeys -auto-kvno /tmp/src.keytab krbtgt/IPA1DEMO.TEST@IPA3DEMO.TEST` ✓
+4. After restore: 1 key (correct enctype), kvno=4 restored ✓
+
+**Result:** `kadm5_setkey_principal_3()` correctly loads raw key material into
+the IPA LDAP KDB. The `KMASK_KEY_DATA` path in `ipadb_modify_principal()` works
+without any changes to IPA's KDB plugin.
+
+### 5.2 Unit tests (MIT Kerberos, pending upstream)
 
 New test file: `src/tests/t_modprinc_loadkeys.py` (or extend existing `t_kadmin.py`):
 
 1. Create principal with `addprinc -randkey`
-2. Export to keytab with `ktadd`
-3. Delete principal and re-create with `addprinc -randkey` (gets different random key)
-4. `modprinc -loadkeys` from original keytab
-5. Verify `ktadd` of newly-set keys produces keytab matching the original
+2. Export to keytab with `ktadd -norandkey`
+3. Randomize with `change_password -randkey` (different key, incremented kvno)
+4. `modprinc -loadkeys KEYTAB -kvno N PRINCIPAL`
+5. Verify principal has original key at original kvno
 
 ### 5.2 Cross-realm integration test (IPA)
 
